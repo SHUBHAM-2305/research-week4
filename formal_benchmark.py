@@ -1,36 +1,3 @@
-"""
-formal_benchmark.py
-----------------------
-This week's task: formal benchmarking of nullspace construction methods,
-following Gleb's exact experiment design:
-
-- For each method, and each (n, m) combination:
-  - Construct the nullspace basis B ONCE per repeat (expensive step) --
-    time this.
-  - With that SAME B fixed, apply it to X = 10000 random vectors u
-    (i.e. compute v = B @ u) -- time this SEPARATELY, divide by X to
-    get an average time per single execution.
-  - Record the sparsity of the resulting B.
-  - Repeat the whole thing R = 100 times to get statistics (mean, std).
-
-Grid (as specified):
-  n in [10, 50, 100, 500, 1000, 5000, 10000, 50000, 100000]
-  m: "small" and "large" cases
-       - for n <= 50:  m = n/4  and  m = 3n/4
-       - for n > 50:   m = n/10 and  m = 9n/10
-
-Note on feasibility: dense methods (QR complete, SVD) are inherently
-cubic-time and become impractical well before n=100000 (confirmed:
-~1.5s for a SINGLE construction at n=2000). So, as Gleb explicitly
-allowed ("if runtime too large, reduce the number of experiments"),
-this script:
-  - runs QR (dense) and SVD only up to a feasible cutoff (n <= 1000),
-    with fewer repeats at the top end of that range
-  - runs textbook and LU (which can exploit the known invertible block
-    from data_generation_v2, needing no expensive discovery step) across
-    the FULL requested range, with reduced repeats at the largest sizes
-    purely to keep total demo runtime reasonable
-"""
 
 import numpy as np
 import scipy.sparse as sp
@@ -49,13 +16,7 @@ X_VECTORS = 10000   # number of random vectors per repeat, per Gleb's spec
 
 @contextlib.contextmanager
 def suppress_c_stdout():
-    """
-    pyspqr's underlying C library (CHOLMOD) prints diagnostic lines
-    directly to the OS-level stdout file descriptor, which normal
-    Python tools like contextlib.redirect_stdout cannot catch (that
-    only redirects Python-level writes). This does a real OS-level
-    file descriptor swap instead, which does catch it.
-    """
+   
     fd = sys.stdout.fileno()
     saved_fd = os.dup(fd)
     devnull = os.open(os.devnull, os.O_WRONLY)
@@ -68,11 +29,7 @@ def suppress_c_stdout():
         os.close(saved_fd)
 
 
-# ---------------------------------------------------------------
-# Nullspace construction methods -- each returns (B_matrix, is_sparse)
-# B_matrix has shape (n, n - m): applying it to a random u (length n-m)
-# gives a vector v (length n) satisfying A @ v = 0.
-# ---------------------------------------------------------------
+
 
 def construct_qr(A_dense, B_cols=None, C_cols=None):
     """Returns the FULL dense nullspace basis matrix directly (unavoidable
@@ -89,14 +46,7 @@ def construct_svd(A_dense, B_cols=None, C_cols=None):
 
 
 def construct_textbook(A_sparse, B_cols, C_cols):
-    """
-    'Textbook' version: DENSE LU factorisation of B (via scipy's
-    lu_factor), done ONCE. Does NOT materialise the full nullspace
-    matrix -- instead keeps the factorisation + C, and applies it to
-    each u on demand (see apply_factored). This is what makes it scale:
-    for large n, the full nullspace matrix would be too big to store,
-    but the factorisation of B (m x m) is small.
-    """
+    
     import scipy.linalg as sla
     m, n = A_sparse.shape
     B = A_sparse[:, B_cols].toarray()
@@ -106,12 +56,7 @@ def construct_textbook(A_sparse, B_cols, C_cols):
 
 
 def construct_lu(A_sparse, B_cols, C_cols):
-    """
-    LU version: SPARSE LU factorisation of B via splu (needs CSC format
-    -- this directly answers Gleb's question: yes, sparse format is
-    used here). Same idea as textbook, but the factorisation itself is
-    sparse, which matters once B is genuinely large and sparse.
-    """
+   
     m, n = A_sparse.shape
     A_csc = A_sparse.tocsc()
     B = A_csc[:, B_cols].tocsc()   # CSC required by splu
@@ -121,15 +66,7 @@ def construct_lu(A_sparse, B_cols, C_cols):
 
 
 def construct_qr_pyspqr(A_sparse, B_cols=None, C_cols=None):
-    """
-    Sparse QR nullspace using pyspqr (answers Gleb's 'you really need
-    sparse QR' point). Unlike sparseqr, pyspqr ships pre-built Windows
-    wheels (pip install pyspqr, no compiler/conda needed).
-    Its API returns an operator q (not a plain matrix) that can be
-    applied to individual vectors -- used here to build/apply the
-    nullspace without ever forming the full matrix, same spirit as LU.
-    Note: prints some harmless CHOLMOD diagnostic lines when it runs.
-    """
+   
     from pyspqr import qr as pyspqr_qr
     m, n = A_sparse.shape
     A_csc = sp.csc_matrix(A_sparse.T)  # QR of A^T, as in the dense QR method
@@ -138,8 +75,7 @@ def construct_qr_pyspqr(A_sparse, B_cols=None, C_cols=None):
 
 
 def apply_pyspqr(handle, u):
-    """Apply the pyspqr Q operator to build v from a single random u
-    (length n - m), without materialising the full nullspace matrix."""
+   
     m, n = handle["m"], handle["n"]
     padded = np.zeros(n)
     padded[m:] = u
@@ -147,13 +83,7 @@ def apply_pyspqr(handle, u):
 
 
 def apply_factored(handle, u):
-    """
-    Given a fixed, already-constructed factorisation (from construct_textbook
-    or construct_lu) and ONE random vector u (length n - m), compute the
-    corresponding nullspace vector v (length n), WITHOUT ever forming the
-    full nullspace matrix. This is the 'execution for a fixed B and random
-    u' step Gleb asked to time separately.
-    """
+    
     import scipy.linalg as sla
     n = handle["n"]
     B_cols, C_cols = handle["B_cols"], handle["C_cols"]
@@ -175,30 +105,7 @@ METHODS = {
     "textbook":    {"fn": construct_textbook, "needs_dense": False, "max_n": 10000, "max_n_large_m": 5000},
     "LU":          {"fn": construct_lu,       "needs_dense": False, "max_n": None,  "max_n_large_m": 5000},
 }
-# Note: QR (sparse, pyspqr) capped at n=2000 based on quick feasibility
-# testing (construction ~3.8s at n=5000 for a fairly dense test case) --
-# conservative for now, can be pushed further later with more testing.
-# Note: max_n_large_m raised from an earlier, more conservative 500 to 5000,
-# after re-testing directly: n=1000 (41ms), n=2000 (184ms), n=5000 (2.5s) --
-# confirmed super-linear fill-in growth, but not catastrophic until somewhere
-# between n=5000 and n=10000 (which does not finish in 30s). 5000 is the
-# actual tested, honest boundary, not a guess.
-# Note on max_n for textbook: this method converts B to a DENSE array and
-# uses a dense LU factorisation (scipy's lu_factor). Confirmed experimentally
-# that this becomes very slow once m gets into the thousands (dense
-# factorisation is O(m^3)) -- so it is capped lower than the sparse LU
-# method, which uses splu and scales much further. This gap is itself a
-# genuine, useful finding: it shows concretely why the SPARSE version
-# matters, not just as a theoretical claim.
-# Note on max_n_large_m: the "large m" case (m = 9n/10) means B itself is
-# huge (close to n x n). Even though B is sparse, factorising an unstructured
-# large sparse matrix suffers severe FILL-IN (a well-known limitation of
-# sparse direct solvers -- the factors L, U can become much denser than B
-# itself). Confirmed experimentally: n=1000, m=900 took 5.4s for ONE
-# construction (vs ~1ms for the small-m case at the same n); n=10000, m=9000
-# did not finish in 30s. So the large-m case is capped much lower than the
-# small-m case for textbook/LU, and this fill-in behaviour is reported as a
-# genuine finding, not a shortcut.
+
 
 
 def n_m_grid():
@@ -259,10 +166,7 @@ def run_one_experiment(method_name, n, m, density=None, random_state=0):
     rng = np.random.default_rng(random_state + 1)
 
     if is_pyspqr:
-        # pyspqr's Q operator only applies to ONE vector at a time (no
-        # batched matrix application), so unlike the other methods this
-        # loops in Python. Slower per call, so this method is capped at
-        # a smaller max_n to keep total runtime reasonable.
+       
         t0 = time.time()
         with suppress_c_stdout():
             handle = fn(A_sparse, B_cols, C_cols)
@@ -276,16 +180,12 @@ def run_one_experiment(method_name, n, m, density=None, random_state=0):
         t_total = time.time() - t0
         t_per_vector = t_total / n_sample
 
-        # Sparsity of the R FACTOR (part of the actual factorisation),
-        # not a solved vector -- consistent with how LU/textbook/QR/SVD
-        # now measure sparsity too.
+        
         R = handle["r"]
         sparsity_pct = 100.0 * (1.0 - R.nnz / (R.shape[0] * R.shape[1]))
 
     elif needs_dense:
-        # QR / SVD: construction directly yields the (small, since n is
-        # capped) full nullspace matrix -- no way around this, it's
-        # inherent to how these methods work.
+       
         A_dense = A_sparse.toarray()
         t0 = time.time()
         handle = fn(A_dense, B_cols, C_cols)
@@ -302,13 +202,8 @@ def run_one_experiment(method_name, n, m, density=None, random_state=0):
         t_per_vector = t_total_projection / X_VECTORS
 
     else:
-        # textbook / LU: construction only factorises B (small, m x m).
-        # Process the X_VECTORS random vectors in smaller BATCHES rather
-        # than all at once -- for large n, generating all X vectors as
-        # one huge dense array can itself use several GB of memory even
-        # though each individual solve is cheap. Batching bounds memory
-        # while keeping the total count (and hence average time per
-        # vector) the same.
+        
+        
         t0 = time.time()
         handle = fn(A_sparse, B_cols, C_cols)
         t_construct = time.time() - t0
@@ -331,21 +226,15 @@ def run_one_experiment(method_name, n, m, density=None, random_state=0):
 
         t_per_vector = total_projection_time / X_VECTORS
 
-        # Sparsity of the FACTORISATION itself (not a solved vector --
-        # vectors are essentially always dense and don't reflect fill-in).
+        
         m = A_sparse.shape[0]
         if handle["dense_solve"]:
-            # textbook: B was converted to a dense array before
-            # factorising, so the LU factors are dense arrays too --
-            # this itself demonstrates the point that "textbook" loses
-            # sparsity entirely, regardless of how sparse B started.
+            
             lu_matrix, piv = handle["lu_piv"]
             nnz = np.count_nonzero(lu_matrix)
             total = lu_matrix.size
         else:
-            # LU (sparse, splu): measure combined sparsity of the L and
-            # U factors -- this directly quantifies fill-in (how much
-            # denser the factors are than B itself).
+           
             L, U_factor = handle["lu"].L, handle["lu"].U
             nnz = L.nnz + U_factor.nnz
             total = m * m * 2  # L and U are each m x m
@@ -355,12 +244,7 @@ def run_one_experiment(method_name, n, m, density=None, random_state=0):
 
 
 def run_benchmark(methods=None, m_cases=("small", "large"), density_multiplier=1.0, verbose=True):
-    """
-    density_multiplier: scales the DEFAULT density (min(1, 5/n)) up or down.
-    1.0 = the original "lower density" run already done (about 5 non-zeros
-    per row). Use e.g. 4.0 for a "higher density" run (about 20 non-zeros
-    per row), still capped at 1.0 (fully dense) automatically for small n.
-    """
+   
     methods = methods or list(METHODS.keys())
     grid = n_m_grid()
     results = {}
@@ -383,10 +267,6 @@ def run_benchmark(methods=None, m_cases=("small", "large"), density_multiplier=1
                         print(f"{n:>8} {'--':>8} {case:>7}   skipped (n > {cap} for this case, infeasible)")
                     continue
 
-                # Per Gleb's suggestion: large-m matrices can use a lower
-                # density (very large sparse matrices are often even
-                # sparser in practice), which should help offset the
-                # fill-in problem somewhat.
                 large_m_density_factor = 0.2 if case == "large" else 1.0
                 density = min(1.0, (5.0 / n) * density_multiplier * large_m_density_factor)
 
